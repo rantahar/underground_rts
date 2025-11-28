@@ -1,0 +1,30 @@
+<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <!-- Style Definition: Thick blueprint lines, flat colors -->
+  <defs>
+    <style>
+      .outline { fill: none; stroke: #ffffff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+      .body-fill { fill: #88c0d0; }
+      .void-fill { fill: #232730; } /* Matches background color for "hollow" look */
+    </style>
+  </defs>
+
+  <!-- Legs (Middle) -->
+  <path d="M10,32 L54,32" class="outline" />
+  
+  <!-- Legs (Diagonals) -->
+  <path d="M14,14 L50,50" class="outline" />
+  <path d="M14,50 L50,14" class="outline" />
+
+  <!-- Body Segment (Abdomen) -->
+  <circle cx="32" cy="42" r="10" class="body-fill" stroke="#ffffff" stroke-width="3" />
+
+  <!-- Body Segment (Thorax/Head) -->
+  <circle cx="32" cy="24" r="8" class="body-fill" stroke="#ffffff" stroke-width="3" />
+
+  <!-- Mandibles -->
+  <path d="M28,16 L26,10" class="outline" />
+  <path d="M36,16 L38,10" class="outline" />
+  
+  <!-- Highlighting/Sheen (Optional Blueprint Detail) -->
+  <path d="M36,40 A 4 4 0 0 1 36 44" fill="none" stroke="rgba(255,255,255,0.5)" stroke-width="2" />
+</svg>

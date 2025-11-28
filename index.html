@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Project Underground</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: black; }
+        canvas { display: block; }
+        #build-menu {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            height: 50px;
+            background-color: rgba(0, 0, 0, 0.7);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 5px;
+        }
+        #build-menu button {
+            margin: 0 10px;
+            padding: 5px 10px;
+            font-size: 14px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <div id="build-menu"></div>
+
+    <!-- Game Scripts will be loaded here -->
+    <script src="js/Config.js"></script>
+    <script src="js/UnitData.js"></script> <!-- New: Unit data definitions -->
+    <script src="js/Pathfinder.js"></script>
+    <script src="js/Ant.js"></script>
+    <script src="js/JobManager.js"></script>
+    <script src="js/Input.js"></script>
+    <script src="js/Structure.js"></script>
+    <script src="js/Queen.js"></script>
+    <script src="js/World.js"></script>
+    <script src="js/Game.js"></script>
+    <script>
+        window.onload = () => {
+            const game = new Game();
+            game.start();
+        };
+    </script>
+</body>
+</html>
