@@ -14,10 +14,25 @@ class Queen extends Structure {
      * @param {number} c - The column position of the queen.
      * @param {number} r - The row position of the queen.
      */
-    constructor(world, c, r, team = 'PLAYER') {
-        super(world, c, r, 'QUEEN', team);
+    constructor(world, c, r, team = Config.TEAM_PLAYER) {
+        const queenType = STRUCTURE_TYPES && STRUCTURE_TYPES.QUEEN ? STRUCTURE_TYPES.QUEEN.type : 'QUEEN';
+        super(world, c, r, queenType, team);
         console.log(`Creating Queen: Team=${team}, Pos=(${c}, ${r})`);
-        this.color = team === 'PLAYER' ? Config.COLORS.QUEEN : Config.COLORS.ENEMY_QUEEN; // Set queen's specific color
+        this.color = team === Config.TEAM_PLAYER ? Config.COLORS.QUEEN : Config.COLORS.ENEMY_QUEEN; // Set queen's specific color
+        this.role = 'DROP_OFF'; // Explicitly set role for Ant's _findClosestDropOff() logic
+        
+        /**
+         * Flag indicating if this Queen is controlled by AI.
+         * @type {boolean}
+         */
+        this.isAI = team === Config.TEAM_ENEMY;
+
+        /**
+         * Timer for AI passive food gain.
+         * @type {number}
+         */
+        this.aiFoodCooldown = 0; // Frames until next AI food gain
+        
         /**
          * Cooldown timer for spawning new units.
          * @type {number}
@@ -54,15 +69,22 @@ class Queen extends Structure {
         }
 
         const maxPopulation = Math.floor(this.world.countEmptyTiles() / Config.TILES_PER_ANT);
-        const currentPopulation = Game.ants ? Game.ants.length : 0;
+        const currentPopulation = Game.instance.ants.filter(ant => ant.queen === this).length; // Only count ants belonging to this queen
         
         if (this.logCooldown > 0) {
             this.logCooldown--;
         } else {
-            console.log(`Food: ${this.foodStore} | Ants: ${currentPopulation} / Max: ${maxPopulation} | Queue: ${this.buildQueue.length}`);
+            console.log(`[${this.team}] Food: ${this.foodStore} | Ants: ${currentPopulation} / Max: ${maxPopulation} | Queue: ${this.buildQueue.length}`);
             this.logCooldown = Config.QUEEN_LOG_COOLDOWN; // Log every 60 frames (approx 1 second at 60 FPS)
         }
  
+        // --- AI LOGIC ---
+        if (this.isAI) {
+            this._runAILogic(currentPopulation, maxPopulation);
+        }
+        // --- END AI LOGIC ---
+
+
         // 1. Check if we can spawn a unit from the queue
         if (currentPopulation < maxPopulation && this.spawnCooldown === 0 && this.buildQueue.length > 0) {
            
@@ -81,9 +103,39 @@ class Queen extends Structure {
                // Perform spawn
                this.foodStore -= costToSpawn;
                this.buildQueue.shift(); // Dequeue
-               Game.instance.spawnAnt(this.c, this.r, unitTypeToSpawn);
+               Game.instance.spawnAnt(this.c, this.r, unitTypeToSpawn, this); // Pass Queen instance to Ant
+               Game.instance.soundManager.playSpawn(); // Play spawn sound
                this.spawnCooldown = 15; // Set a small cooldown (e.g., 15 frames)
            }
+        }
+    }
+
+    /**
+     * Executes the enemy AI logic for food generation and unit queuing.
+     * @param {number} currentPopulation - Current number of ants controlled by this Queen.
+     * @param {number} maxPopulation - Maximum population capacity.
+     * @private
+     */
+    _runAILogic(currentPopulation, maxPopulation) {
+        // Passive food income
+        if (this.aiFoodCooldown <= 0) {
+            this.foodStore += Config.AI_FOOD_AMOUNT;
+            this.aiFoodCooldown = Config.AI_FOOD_COOLDOWN;
+        } else {
+            this.aiFoodCooldown--;
+        }
+
+        // AI Spawning Logic
+        if (currentPopulation < maxPopulation && this.buildQueue.length === 0) {
+            let unitTypeToQueue = 'WORKER';
+
+            // 50% chance for SOLDIER
+            if (Math.random() < 0.5) {
+                unitTypeToQueue = 'SOLDIER';
+            }
+            
+            // Queue the selected unit type regardless of current food store
+            this.addToQueue(unitTypeToQueue);
         }
     }
 
@@ -109,7 +161,7 @@ class Queen extends Structure {
         ctx.fillStyle = this.color;
         
         // Draw outline based on team
-        if (this.team === 'ENEMY') {
+        if (this.team === Config.TEAM_ENEMY) {
             ctx.strokeStyle = Config.COLORS.ENEMY_QUEEN_STROKE;
         } else {
             ctx.strokeStyle = 'white';

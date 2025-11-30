@@ -72,7 +72,7 @@ class Pathfinder {
     }
 
     /**
-     * Gets the walkable (sky) neighbors of a given tile.
+     * Gets the walkable (cave) neighbors of a given tile.
      * @param {number} col - The column of the tile.
      * @param {number} row - The row of the tile.
      * @param {Array<Array<number>>} grid - The game world grid.
@@ -93,7 +93,7 @@ class Pathfinder {
 
             if (newCol >= 0 && newCol < Config.MAP_WIDTH &&
                 newRow >= 0 && newRow < Config.MAP_HEIGHT &&
-                grid[newRow][newCol] === Config.TILE_TYPE_SKY) {
+                grid[newRow][newCol] === Config.TILE_TYPE_CAVE) {
                 neighbors.push({ col: newCol, row: newRow });
             }
         }

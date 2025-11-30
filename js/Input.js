@@ -16,6 +16,17 @@ class Input {
         this.world = world;
         this.jobManager = jobManager; // New: JobManager instance
         this.game = null; // Will be set by Game.js
+        
+        /**
+         * Current input mode (e.g., 'NORMAL', 'BUILD_STORAGE').
+         * @type {string}
+         */
+        this.mode = 'NORMAL';
+        /**
+         * Data associated with the current building mode, e.g., cost and type.
+         * @type {object|null}
+         */
+        this.buildData = null;
 
         this.isDragging = false;
         this.isRightClicking = false;
@@ -38,10 +49,25 @@ class Input {
 
     handleMouseDown(event) {
         event.preventDefault(); // Prevent default browser behavior
-        if (event.button === 0) { // Left click
+        
+        const isLeftClick = event.button === 0;
+        const isRightClick = event.button === 2;
+
+        if (this.mode.startsWith('BUILD_') && isLeftClick) {
+            this.handleBuildPlacement(event);
+            return; // Placement handled, stop input propagation
+        }
+
+        if (isLeftClick) { // Left click: Job placement or normal interaction
             this.isAddingJobs = true;
             this.addJobAtMouse(event);
-        } else if (event.button === 2) { // Right click
+        } else if (isRightClick) { // Right click: Panning/Job removal/Cancel Build Mode
+            // If in a BUILD mode, right click cancels it.
+            if (this.mode.startsWith('BUILD_')) {
+                this.setMode('NORMAL', null);
+                return;
+            }
+            
             this.isRightClicking = true;
             this.dragStartX = event.clientX;
             this.dragStartY = event.clientY;
@@ -132,29 +158,147 @@ class Input {
 
     addJobAtMouse(event) {
         const { col, row } = this.getTileCoords(event);
-        const tileType = this.world.grid[row][col];
+        
+        // Safely access the tile. If coordinates are out of bounds, tile will be undefined.
+        const tile = this.world.grid[row] ? this.world.grid[row][col] : undefined;
 
-        if (tileType === Config.TILE_TYPE_DIRT) {
-            this.jobManager.addJob(col, row, Config.JOB_TYPE_DIG);
-        } else if (tileType === Config.TILE_TYPE_FOOD) {
-            this.jobManager.addJob(col, row, Config.JOB_TYPE_FOOD);
+        // Check if tile is visible (FOW rule: You can't dig what you can't see)
+        const isVisible = this.world.visibilityGrid[row] && this.world.visibilityGrid[row][col] === Config.VISIBILITY_EXPLORED;
+        
+        if (!isVisible) {
+            console.log(`[JOB FAILED] Cannot place job on unexplored tile (${col}, ${row}).`);
+            return;
+        }
+
+        // Determine the actual tile type ID. Checks for object type but excludes null/undefined.
+        const actualType = (typeof tile === 'object' && tile !== null) ? tile.type : tile;
+
+        if (actualType === Config.TILE_TYPE_DIRT) {
+            // Click Dirt -> Dig Job
+            this.jobManager.addJob(col, row, Config.TEAM_PLAYER, Config.JOB_TYPE_DIG);
+        } else if (actualType === Config.TILE_TYPE_FOOD) {
+            // Click Food -> Food Job
+            console.log(`[Input] Attempting to create FOOD job at (${col}, ${row}).`);
+            this.jobManager.addJob(col, row, Config.TEAM_PLAYER, Config.JOB_TYPE_FOOD);
+        } else if (actualType === Config.TILE_TYPE_SKY) {
+            // Click Air -> Explore Job
+            this.jobManager.addExploreJob(col, row, Config.TEAM_PLAYER);
         }
     }
     
     /**
-     * Handles right-click action: create ATTACK job if enemy structure is targeted.
+     * Handles right-click action: create ATTACK job if enemy structure is targeted, or PATROL job if empty ground.
      * @param {MouseEvent} event - The mouse event.
      */
     handleRightClickAction(event) {
         const { col, row } = this.getTileCoords(event);
+        const playerTeam = Config.TEAM_PLAYER;
 
-        // 1. Check if an enemy structure exists at these coordinates
-        const enemyStructure = Game.getStructures().find(
-            s => s.c === col && s.r === row && s.team === 'ENEMY' && !s.dead
-        );
+        // --- 1. Attempt to remove an existing job at this location ---
+        
+        // A. Check for and remove standard jobs (DIG/FOOD/EXPLORE) owned by the player team
+        // NOTE: JobManager.removeJob doesn't check team, but we assume only player jobs exist here since enemies use temporary internal jobs/AI logic
+        if (this.jobManager.removeJob(col, row, Config.JOB_TYPE_DIG) ||
+            this.jobManager.removeJob(col, row, Config.JOB_TYPE_FOOD) ||
+            this.jobManager.removeJob(col, row, Config.JOB_TYPE_EXPLORE)) {
+            
+            // Job successfully removed, stop here.
+            return;
+        }
+        
+        // B. Check for and remove Patrol Job
+        if (this.jobManager.removePatrolJob(col, row, playerTeam)) {
+            return;
+        }
 
-        if (enemyStructure) {
-            this.jobManager.addAttackJob(enemyStructure);
+        // C. Check if an attack job exists for a structure/unit here, owned by the player team.
+        const targetEntity = this.world.getStructureAt(col, row) || this.world.getAntAt(col, row);
+        
+        if (targetEntity && targetEntity.team !== playerTeam) {
+            if (this.jobManager.removeAttackJobByTargetAndTeam(targetEntity, playerTeam)) {
+                // Attack job successfully removed, stop here.
+                return;
+            }
+        }
+        
+        // --- 2. If no job was removed, attempt to create a new military job ---
+
+        // Check if an enemy structure/unit exists at these coordinates (Structure check is faster/simpler)
+        const militaryTarget = this.world.getStructureAt(col, row) || this.world.getAntAt(col, row);
+
+        if (militaryTarget && militaryTarget.team !== playerTeam) {
+            // Player clicks enemy target -> create ATTACK job
+            this.jobManager.addAttackJob(militaryTarget, playerTeam);
+        } else {
+            // Else (hovering Ground/Air): Try to create a PATROL job (only works on SKY tiles)
+            this.jobManager.addPatrolJob(col, row, playerTeam);
+        }
+    }
+
+    /**
+     * Sets the current input mode, used primarily for structure placement.
+     * @param {string} newMode - The new mode (e.g., 'NORMAL', 'BUILD_STORAGE').
+     * @param {object|null} data - Associated building data.
+     */
+    setMode(newMode, data = null) {
+        this.mode = newMode;
+        this.buildData = data;
+        if (newMode === 'NORMAL') {
+            console.log("Input mode reset to NORMAL.");
+        } else {
+            console.log(`Input mode set to ${newMode}. Ready to place ${data.type}.`);
+        }
+    }
+
+    /**
+     * Handles the placement of a new structure when in a 'BUILD_' mode.
+     * @param {MouseEvent} event - The mouse event.
+     */
+    handleBuildPlacement(event) {
+        const { col, row } = this.getTileCoords(event);
+        const { type, cost } = this.buildData;
+
+        // Ensure Queen exists and player team is available
+        if (!this.game || !this.game.queen || this.game.queen.team !== Config.TEAM_PLAYER) {
+            console.log(`[BUILD FAILED] Player Queen unavailable.`);
+            return;
+        }
+
+        // 1. Check if the tile is a valid placement location (must be an empty air tile)
+        if (row < 0 || row >= this.world.grid.length || col < 0 || col >= this.world.grid[0].length) {
+            console.log(`[BUILD FAILED] Placement outside map boundaries.`);
+            return;
+        }
+        
+        const tile = this.world.grid[row][col];
+        const isAir = tile === Config.TILE_TYPE_SKY;
+        const isOccupied = this.world.getStructureAt(col, row);
+        
+        // Structures must be placed on walkable (Air) tiles, and not on top of another structure.
+        if (isAir && !isOccupied) {
+            // 2. Check cost
+            if (this.game.queen.foodStore >= cost) {
+                this.game.queen.foodStore -= cost;
+                
+                // Create new Structure
+                const newStructure = new Structure(this.world, col, row, type, Config.TEAM_PLAYER);
+                this.game.structures.push(newStructure);
+                
+                console.log(`Successfully built ${type} at (${col}, ${row}) for ${cost} food.`);
+                this.setMode('NORMAL', null); // Reset mode after successful placement
+            } else {
+                console.log(`[BUILD FAILED] Not enough food. Required: ${cost}`);
+            }
+        } else {
+            let reason = isOccupied ? "Occupied" : isAir ? "Air tile" : "Ground tile";
+            // Check if it's ground (Dirt/Bedrock)
+            if (tile === Config.TILE_TYPE_DIRT || typeof tile === 'object') {
+                reason = "Ground tile (dig out first)";
+            } else if (tile === Config.TILE_TYPE_BEDROCK) {
+                reason = "Bedrock";
+            }
+            console.log(`[BUILD FAILED] Cannot place ${type} here. Reason: ${reason}`);
+            // Do not reset mode on invalid placement, allow user to try again
         }
     }
 }

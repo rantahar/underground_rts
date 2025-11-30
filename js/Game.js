@@ -42,8 +42,37 @@ class Game {
         this.input = new Input(this.canvas, this.world, this.jobManager);
         this.input.game = this;
 
-        let startAntCol = Math.floor(Config.MAP_WIDTH / 2);
-        let startAntRow = Math.floor(Config.SKY_ROWS / 2);
+        /**
+         * The sound manager instance for procedural audio.
+         * @type {SoundManager}
+         */
+        this.soundManager = new SoundManager();
+
+        // Handle browser policy: resume AudioContext on first user interaction
+        const resumeContextHandler = () => {
+            this.soundManager.resumeContext();
+            this.canvas.removeEventListener('click', resumeContextHandler);
+        };
+        this.canvas.addEventListener('click', resumeContextHandler);
+
+        // Determine Queen spawn locations randomly, ensuring separation
+        // Use the left half of the map for player and right half for enemy, focusing on the dirt layer.
+        const playerSpawn = this._findRandomSpawnLocation(0, Math.floor(Config.MAP_WIDTH / 2));
+        const enemySpawn = this._findRandomSpawnLocation(Math.floor(Config.MAP_WIDTH / 2), Config.MAP_WIDTH);
+
+        if (!playerSpawn || !enemySpawn) {
+            console.error("Failed to find valid queen spawn locations. Aborting game setup.");
+            return;
+        }
+
+        const queenCol = playerSpawn.col;
+        const queenRow = playerSpawn.row;
+
+        const enemyQueenCol = enemySpawn.col;
+        const enemyQueenRow = enemySpawn.row;
+
+        let startAntCol = queenCol;
+        let startAntRow = queenRow + 1; // Spawn worker below the Queen
 
         /**
          * Array containing all active ants in the game.
@@ -56,22 +85,34 @@ class Game {
          */
         this.structures = [];
 
-        const queenCol = Math.floor(Config.MAP_WIDTH / 2);
-        const queenRow = Config.SKY_ROWS;
         /**
-         * The queen structure.
+         * The player queen structure.
          * @type {Queen}
          */
-        this.queen = new Queen(this.world, queenCol, queenRow, 'PLAYER');
+        this.queen = new Queen(this.world, queenCol, queenRow, Config.TEAM_PLAYER);
         this.structures.push(this.queen);
+
+        // Clear the immediate area around the player queen
+        this.world.clearAreaForStructure(queenCol, queenRow);
+        // Initialize FoW visibility only for the player's starting area
+        this.world.initializeFowVisibility(queenCol, queenRow);
  
-        // Spawn Enemy Queen far away
-        const enemyQueenCol = Config.MAP_WIDTH - queenCol;
-        const enemyQueenRow = Config.MAP_HEIGHT - queenRow - 1; // Put her in the ground
-        this.enemyQueen = new Queen(this.world, enemyQueenCol, enemyQueenRow, 'ENEMY');
+        // Spawn Enemy Queen
+        this.enemyQueen = new Queen(this.world, enemyQueenCol, enemyQueenRow, Config.TEAM_ENEMY);
         this.structures.push(this.enemyQueen);
 
-        this.spawnAnt(startAntCol, startAntRow);
+        // Clear the immediate area around the enemy queen (map clearing, NO FOW init)
+        this.world.clearAreaForStructure(enemyQueenCol, enemyQueenRow);
+ 
+        // Center camera on the Player Queen at startup
+        const worldCenterQueenX = queenCol * Config.TILE_SIZE + Config.TILE_SIZE / 2;
+        const worldCenterQueenY = queenRow * Config.TILE_SIZE + Config.TILE_SIZE / 2;
+        
+        this.world.cameraX = worldCenterQueenX - (this.canvas.width / 2 / this.world.zoomLevel);
+        this.world.cameraY = worldCenterQueenY - (this.canvas.height / 2 / this.world.zoomLevel);
+        this.world.clampCamera(); // Ensure the camera stays within bounds
+ 
+        this.spawnAnt(startAntCol, startAntRow, "WORKER", this.queen); // Spawn initial ant for player
  
         /**
          * Timestamp of the last animation frame.
@@ -83,6 +124,38 @@ class Game {
 
         // Initialize the build menu UI elements
         this.initBuildMenu();
+    }
+    
+    /**
+     * Finds a random valid, empty (SKY) tile within the defined dirt/cave layers in a horizontal range.
+     * @param {number} minCol - Minimum column boundary (inclusive).
+     * @param {number} maxCol - Maximum column boundary (exclusive).
+     * @returns {{col: number, row: number}|null} A tile coordinate object or null if none found.
+     * @private
+     */
+    _findRandomSpawnLocation(minCol, maxCol) {
+        const maxTries = Config.SPAWN_LOCATION_MAX_TRIES;
+        const topRow = Config.SKY_ROWS;
+        const bottomRow = Config.MAP_HEIGHT - Config.BEDROCK_ROWS;
+
+        for (let i = 0; i < maxTries; i++) {
+            const col = Math.floor(Math.random() * (maxCol - minCol)) + minCol;
+            // Pick a row within the dirt layer (excluding bedrock and sky layer)
+            const row = Math.floor(Math.random() * (bottomRow - topRow)) + topRow;
+
+            // Check boundaries and if tile is currently SKY
+            if (col >= 0 && col < Config.MAP_WIDTH &&
+                row >= topRow && row < bottomRow) {
+                
+                // We use the world grid directly to check the tile type
+                const tile = this.world.grid[row][col];
+                // Ant spawn must occur on the navigable CAVEs tile
+                if (tile === Config.TILE_TYPE_CAVE) {
+                    return { col, row };
+                }
+            }
+        }
+        return null; // Failed to find a valid spawn target
     }
  
     /**
@@ -123,14 +196,25 @@ class Game {
         // Render structures using their own render methods
         this.structures = this.structures.filter(s => !s.dead); // Clean up dead structures
         this.structures.forEach(structure => {
-            if (structure.render) { // Ensure the structure has a render method
+            // Only render structures on explored tiles
+            if (this.world.isTileExplored(structure.c, structure.r) && structure.render) {
                 structure.render(this.ctx, this.world.cameraX, this.world.cameraY, this.world.zoomLevel);
             }
         });
 
+        this.ants = this.ants.filter(ant => !ant.dead); // Clean up dead ants
         this.ants.forEach(ant => {
-            ant.render(this.ctx, this.world.cameraX, this.world.cameraY, this.world.zoomLevel);
+            // Only render ants on explored tiles
+            if (this.world.isTileExplored(ant.col, ant.row)) {
+                ant.render(this.ctx, this.world.cameraX, this.world.cameraY, this.world.zoomLevel);
+            }
         });
+
+        // Draw job markers *after* entities, as requested, to appear on top
+        // This is primarily for ATTACK markers drawn on entities/structures.
+        if (this.world.drawJobMarkers) {
+            this.world.drawJobMarkers(this.ctx);
+        }
 
         this.renderUI();
 
@@ -142,6 +226,9 @@ class Game {
      * @param {number} deltaTime - The time elapsed since the last update.
      */
     update(deltaTime) {
+        // Update FoW based on unit positions (Visibility update logic)
+        this.world.updateVisibility();
+
         this.ants.forEach(ant => ant.update());
         this.structures.forEach(structure => structure.update());
     }
@@ -151,12 +238,43 @@ class Game {
      * @param {number} col - The column to spawn the ant.
      * @param {number} row - The row to spawn the ant.
      * @param {string} type - The type of unit to spawn (e.g., "WORKER", "SOLDIER").
+     * @param {Queen} queen - The Queen structure that is spawning this ant.
      */
-    spawnAnt(col, row, type = "WORKER") {
-        const newAnt = new Ant(this.world, this.jobManager, this.ants.length + 1, col, row, type);
+    spawnAnt(col, row, type = "WORKER", queen = this.queen) {
+        // The queen parameter defaults to the player queen for easy calls from UI/player logic.
+        const newAnt = new Ant(this.world, this.jobManager, this.ants.length + 1, col, row, type, queen);
         this.ants.push(newAnt);
     }
+    
+    /**
+     * Retrieves an Ant by its unique ID.
+     * @param {number} id - The unique ID of the ant.
+     * @returns {Ant|null} The ant instance, or null if not found.
+     */
+    getAntById(id) {
+        return this.ants.find(ant => ant.id === id) || null;
+    }
 
+    /**
+     * Handles the destruction of a structure, checking for game-ending conditions.
+     * @param {Structure} structure - The structure that was destroyed.
+     */
+    handleStructureDestroyed(structure) {
+        if (structure.type === 'QUEEN') {
+            console.log(`The Queen of team ${structure.team} was destroyed!`);
+            
+            if (structure.team === Config.TEAM_PLAYER) {
+                this.queen = null;
+                console.log("GAME OVER: Player Queen destroyed!");
+                // Future: Implement game over screen/state
+            } else if (structure.team === Config.TEAM_ENEMY) {
+                this.enemyQueen = null;
+                console.log("VICTORY: Enemy Queen destroyed!");
+                // Future: Implement victory screen/state
+            }
+        }
+        // General structures are cleaned up by the structures filter in the gameLoop (line 124)
+    }
     /**
      * Statically retrieves the Queen instance.
      * @returns {Queen|null} The Player Queen instance if found, otherwise null.
@@ -196,23 +314,66 @@ class Game {
         const buildMenu = document.getElementById('build-menu');
         if (!buildMenu) return;
 
-        // Ensure UnitData.js has been loaded and exposed UNIT_TYPES globally
-        if (typeof UNIT_TYPES === 'undefined') {
-            console.error("UNIT_TYPES not defined. Ensure UnitData.js is loaded.");
-            return;
-        }
-
         buildMenu.innerHTML = ''; // Clear existing buttons
 
-        for (const unitType in UNIT_TYPES) {
-            const data = UNIT_TYPES[unitType];
-            const button = document.createElement('button');
-            button.textContent = `${unitType} (${data.cost} Food)`;
-            // NOTE: Using a reference to this.queen to call addToQueue
-            button.onclick = () => {
-                this.queen.addToQueue(unitType);
-            };
-            buildMenu.appendChild(button);
+        // 1. UNIT PRODUCTION SECTION
+        const unitTitle = document.createElement('h4');
+        unitTitle.textContent = 'Units';
+        unitTitle.style.margin = '5px 10px 0';
+        unitTitle.style.color = 'white';
+        unitTitle.style.display = 'inline-block';
+        buildMenu.appendChild(unitTitle);
+
+        if (typeof UNIT_TYPES === 'undefined') {
+            console.error("UNIT_TYPES not defined. Ensure UnitData.js is loaded.");
+        } else {
+            for (const unitType in UNIT_TYPES) {
+                const data = UNIT_TYPES[unitType];
+                const button = document.createElement('button');
+                button.textContent = `${unitType} (${data.cost} Food)`;
+                // NOTE: Using a reference to this.queen to call addToQueue
+                button.onclick = () => {
+                    this.queen.addToQueue(unitType);
+                };
+                buildMenu.appendChild(button);
+            }
+        }
+
+        // 2. BUILDING SECTION
+        const structureTitle = document.createElement('h4');
+        structureTitle.textContent = 'Buildings';
+        structureTitle.style.margin = '5px 10px 0 30px';
+        structureTitle.style.color = 'white';
+        structureTitle.style.display = 'inline-block';
+        buildMenu.appendChild(structureTitle);
+
+        if (typeof STRUCTURE_TYPES === 'undefined') {
+            console.error("STRUCTURE_TYPES not defined. Ensure StructureData.js is loaded.");
+        } else {
+            for (const structType in STRUCTURE_TYPES) {
+                const data = STRUCTURE_TYPES[structType];
+                
+                // Skip Queen as it's not buildable via this UI
+                if (structType === 'QUEEN') continue;
+
+                const button = document.createElement('button');
+                button.textContent = `${structType} (${data.cost} Food)`;
+                
+                // Placement Logic: Clicking sets Input.mode to 'BUILD_X'
+                button.onclick = () => {
+                    // Check if player has enough food
+                    if (this.queen.foodStore < data.cost) {
+                        console.log(`Not enough food to build ${structType}. Required: ${data.cost}`);
+                        return;
+                    }
+
+                    // Set input mode to building placement
+                    if (this.input) {
+                        this.input.setMode(`BUILD_${structType}`, data);
+                    }
+                };
+                buildMenu.appendChild(button);
+            }
         }
     }
 }
